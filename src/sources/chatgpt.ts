@@ -52,6 +52,7 @@ export async function chatgptSource(ctx: ExtensionContext, opts: { codexFallback
 	const model = ctx.model;
 	if (!model || (model.provider !== "openai" && model.provider !== "openai-codex")) return { reason: "ChatGPT: not an OpenAI model." };
 	if (!MODEL_ORIGINS.has(origin(model.baseUrl) ?? "")) return { reason: "ChatGPT: custom endpoint, usage not queried." };
+	if (!ctx.modelRegistry.isUsingOAuth?.(model)) return { reason: "ChatGPT: not signed in with a ChatGPT subscription." };
 	const auth: any = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	const piToken: unknown = auth?.ok ? auth.apiKey : undefined;
 	if (typeof piToken !== "string" || !piToken) return { reason: "ChatGPT: no ChatGPT login in pi." };
@@ -72,12 +73,14 @@ export async function chatgptSource(ctx: ExtensionContext, opts: { codexFallback
 	if (!creds) return { reason: "ChatGPT: codexFallback is on, but no Codex CLI login was found (run `codex login`)." };
 
 	const { token, accountId, fromCodex } = creds;
+	const exp = finite(jwtPayload(token).exp);
+	const expired = exp !== null && exp * 1000 < Date.now();
 	return {
 		brand: "chatgpt",
 		key: `chatgpt-${hashId(accountId)}`,
+		expired: expired ? (fromCodex ? "codex_login_expired" : "login_expired") : undefined,
 		fetch: async (signal, startedAt) => {
-			const exp = finite(jwtPayload(token).exp);
-			if (exp !== null && exp * 1000 < Date.now()) throw new QuotaError(fromCodex ? "codex_login_expired" : "login_expired");
+			if (expired) throw new QuotaError(fromCodex ? "codex_login_expired" : "login_expired");
 			assertHeaderSafe(token, accountId);
 			const data = await getJson(USAGE_URL, { Authorization: `Bearer ${token}`, "ChatGPT-Account-Id": accountId }, signal);
 			return parseChatGptUsage(data, startedAt);

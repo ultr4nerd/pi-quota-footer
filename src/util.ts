@@ -12,7 +12,8 @@ export const SKEW_MS = 5 * MINUTE;
 /** Longest plausible quota window and reset horizon. */
 export const MAX_WINDOW_MS = 60 * DAY;
 
-export const clampPct = (n: number): number => Math.max(0, Math.min(100, n));
+/** Clamp to 0..100 and drop binary floating-point noise (e.g. 100 - 0.55 * 100 = 44.999…). */
+export const clampPct = (n: number): number => Math.max(0, Math.min(100, Math.round(n * 1e6) / 1e6));
 
 export const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
@@ -139,17 +140,19 @@ export function contextLevel(pct: number): 0 | 1 | 2 | 3 {
 
 /**
  * Endpoint results decide which windows exist. A window observed (e.g. from response headers)
- * after the endpoint request started keeps its numbers.
+ * after the endpoint request started keeps its numbers, and is kept even if the endpoint
+ * response omits it.
  */
 export function mergeEndpoint(fetched: Snapshot, prev: Snapshot | null): Snapshot {
+	const startedAt = Math.min(...fetched.limits.map((l) => l.obsAt));
 	const byId = new Map((prev?.limits ?? []).map((l) => [l.id, l]));
-	return {
-		...fetched,
-		limits: fetched.limits.map((l) => {
-			const old = byId.get(l.id);
-			return old && old.obsAt > l.obsAt ? { ...l, left: old.left, resetAt: old.resetAt ?? l.resetAt, obsAt: old.obsAt } : l;
-		}),
-	};
+	const limits = fetched.limits.map((l) => {
+		const old = byId.get(l.id);
+		return old && old.obsAt > l.obsAt ? { ...l, left: old.left, resetAt: old.resetAt ?? l.resetAt, obsAt: old.obsAt } : l;
+	});
+	const ids = new Set(limits.map((l) => l.id));
+	for (const old of prev?.limits ?? []) if (!ids.has(old.id) && old.obsAt > startedAt) limits.push(old);
+	return { ...fetched, limits };
 }
 
 /**
@@ -172,11 +175,14 @@ export function mergePassive(prev: Snapshot | null, brand: Snapshot["brand"], up
 	return { brand, limits, extra: prev?.extra };
 }
 
+/** Longest Retry-After honored (longer values are capped to this). */
+export const MAX_RETRY_AFTER_MS = 6 * HOUR;
+
 export function parseRetryAfter(v: string | null, now = Date.now()): number | null {
 	if (!v) return null;
 	const secs = decimal(v);
 	const ms = secs !== null ? secs * 1000 : Date.parse(v) - now;
-	return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 6 * HOUR) : null;
+	return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_RETRY_AFTER_MS) : null;
 }
 
 /** Header values must be visible ASCII; otherwise fetch() would throw with the value in its message. */
@@ -193,11 +199,28 @@ export async function getJson(url: string, headers: Record<string, string>, sign
 		redirect: "error",
 		signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
 	});
-	if (!res.ok) throw httpError(res.status, parseRetryAfter(res.headers.get("retry-after")));
-	const text = await res.text();
-	if (text.length > MAX_BODY_BYTES) throw new QuotaError("bad_payload");
+	if (!res.ok) {
+		await res.body?.cancel().catch(() => {});
+		throw httpError(res.status, parseRetryAfter(res.headers.get("retry-after")));
+	}
+	// Read with a hard byte limit; cancel the stream on overflow.
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	const reader = res.body?.getReader();
+	if (reader) {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			size += value.byteLength;
+			if (size > MAX_BODY_BYTES) {
+				await reader.cancel().catch(() => {});
+				throw new QuotaError("bad_payload");
+			}
+			chunks.push(value);
+		}
+	}
 	try {
-		return JSON.parse(text);
+		return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 	} catch {
 		throw new QuotaError("bad_payload");
 	}

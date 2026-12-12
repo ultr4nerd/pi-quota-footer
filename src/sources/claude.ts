@@ -1,8 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { MAX_LIMITS } from "../cache.ts";
 import { type Limit, type NoSource, QuotaError, type Snapshot, type Source } from "../types.ts";
 import {
 	HOUR,
 	assertHeaderSafe,
+	hashId,
 	clampPct,
 	decimal,
 	epochSecondsToMs,
@@ -45,10 +47,12 @@ export async function claudeSource(ctx: ExtensionContext): Promise<Source | NoSo
 	};
 }
 
-const scopeId = (name: string) => `weekly:${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+/** Stable, collision-resistant id for a per-model weekly window. */
+const scopeId = (name: string) => `weekly:${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 24)}-${hashId(name.normalize("NFC"))}`;
 
 function scoped(name: string, used: number, resetAt: number | null, now: number): Limit {
-	return { id: scopeId(name), label: name, short: firstGrapheme(name), scoped: true, left: clampPct(100 - used), resetAt: plausibleReset(resetAt, now), windowMs: WEEK_MS, obsAt: now };
+	const label = name.slice(0, 40);
+	return { id: scopeId(name), label, short: firstGrapheme(label), scoped: true, left: clampPct(100 - used), resetAt: plausibleReset(resetAt, now), windowMs: WEEK_MS, obsAt: now };
 }
 
 /**
@@ -88,7 +92,9 @@ export function parseClaudeUsage(data: unknown, now: number): Snapshot {
 		}
 	}
 	if (!limits.length) throw new QuotaError("bad_payload");
-	return { brand: "claude", limits };
+	const seen = new Set<string>();
+	const unique = limits.filter((l) => !seen.has(l.id) && seen.add(l.id));
+	return { brand: "claude", limits: unique.slice(0, MAX_LIMITS) };
 }
 
 /** 5h/7d windows from `anthropic-ratelimit-unified-*` response headers. */

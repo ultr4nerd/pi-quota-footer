@@ -46,11 +46,18 @@ describe("parseClaudeUsage", () => {
 	});
 	it("reads legacy per-model weekly limits", () => {
 		const snap = parseClaudeUsage({ seven_day: { utilization: 50 }, seven_day_opus: { utilization: 10 } }, NOW);
-		assert.deepEqual(snap.limits.map((l) => [l.id, l.label, l.scoped]), [["weekly", "7d", false], ["weekly:opus", "Opus", true]]);
+		assert.deepEqual(snap.limits.map((l) => [l.id, l.label, l.scoped]), [["weekly", "7d", false], ["weekly:opus-adc96e398532", "Opus", true]]);
 	});
 	it("infers the session window from kind alone and ignores inherited keys", () => {
 		const snap = parseClaudeUsage({ limits: [{ kind: "session", percent: 5 }, { kind: "x", group: "constructor", percent: 5 }] }, NOW);
 		assert.deepEqual(snap.limits.map((l) => [l.id, l.windowMs]), [["session", 5 * 3600_000]]);
+	});
+	it("gives distinct ids to distinct non-ASCII scopes", () => {
+		const snap = parseClaudeUsage({ limits: ["模型", "模型二"].map((n) => ({ kind: "s", group: "weekly", percent: 1, scope: { model: { display_name: n } } })) }, NOW);
+		assert.equal(new Set(snap.limits.map((l) => l.id)).size, 2);
+	});
+	it("avoids floating-point underflow in percentages", () => {
+		assert.equal(Math.floor(claudeFromHeaders({ "anthropic-ratelimit-unified-5h-utilization": "0.55" }, NOW)[0].left), 45);
 	});
 	it("sanitizes model names", () => {
 		const snap = parseClaudeUsage({ limits: [{ kind: "weekly_scoped", group: "weekly", percent: 1, scope: { model: { display_name: "Fa\nble\x1b[31m" } } }] }, NOW);

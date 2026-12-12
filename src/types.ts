@@ -34,6 +34,8 @@ export interface Source {
 	key: string;
 	/** `startedAt` is used as the observation time of the fetched windows. */
 	fetch: (signal: AbortSignal, startedAt: number) => Promise<Snapshot>;
+	/** Set when the login used for usage is known to be expired: show cached data as stale. */
+	expired?: ErrorCode;
 }
 
 /** Why no source is available (shown by /quota-footer). */

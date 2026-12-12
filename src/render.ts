@@ -17,6 +17,7 @@ interface Tier {
 	bars: number; // cells per usage bar, 0 = none
 	scopedBars: boolean;
 	resets: boolean;
+	extra: boolean; // e.g. ChatGPT reset credits
 	short: boolean;
 	usage: boolean;
 	ctxBar: boolean;
@@ -29,12 +30,12 @@ export function buildTiers(s: Pick<FooterSettings, "barCells" | "showResets" | "
 	const r = s.showResets;
 	const c = s.showContextBar;
 	return [
-		{ bars: full, scopedBars: true, resets: r, short: false, usage: true, ctxBar: c },
-		{ bars: full, scopedBars: false, resets: r, short: false, usage: true, ctxBar: c },
-		{ bars: half, scopedBars: false, resets: r, short: false, usage: true, ctxBar: c },
-		{ bars: 0, scopedBars: false, resets: r, short: false, usage: true, ctxBar: false },
-		{ bars: 0, scopedBars: false, resets: false, short: true, usage: true, ctxBar: false },
-		{ bars: 0, scopedBars: false, resets: false, short: true, usage: false, ctxBar: false },
+		{ bars: full, scopedBars: true, resets: r, extra: true, short: false, usage: true, ctxBar: c },
+		{ bars: full, scopedBars: false, resets: r, extra: true, short: false, usage: true, ctxBar: c },
+		{ bars: half, scopedBars: false, resets: r, extra: true, short: false, usage: true, ctxBar: c },
+		{ bars: 0, scopedBars: false, resets: r, extra: true, short: false, usage: true, ctxBar: false },
+		{ bars: 0, scopedBars: false, resets: false, extra: false, short: true, usage: true, ctxBar: false },
+		{ bars: 0, scopedBars: false, resets: false, extra: false, short: true, usage: false, ctxBar: false },
 	];
 }
 
@@ -80,7 +81,7 @@ function usageText(input: FooterInput, tier: Tier, p: Painter): string {
 			(cd ? p.dim(` ${cd}`) : "")
 		);
 	});
-	const extra = tier.resets && snap.extra ? p.dim(`  ${plain(snap.extra)}`) : "";
+	const extra = tier.extra && snap.extra ? p.dim(`  ${plain(snap.extra)}`) : "";
 	return parts.join("  ") + extra + (anyStale ? p.dim(" ?") : "");
 }
 

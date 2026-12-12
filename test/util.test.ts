@@ -106,12 +106,19 @@ describe("merging", () => {
 		const fetched = { brand: "claude" as const, limits: [limit({ id: "weekly:7d", label: "7d", scoped: true, left: 90, obsAt: NOW - 1 })] };
 		assert.equal(mergeEndpoint(fetched, prev).limits[0].left, 90);
 	});
+	it("endpoint keeps a newer passive window it did not return", () => {
+		const prev = { brand: "claude" as const, limits: [limit({ id: "weekly", label: "7d", obsAt: NOW + 10 })] };
+		const fetched = { brand: "claude" as const, limits: [limit({ obsAt: NOW })] };
+		assert.deepEqual(mergeEndpoint(fetched, prev).limits.map((l) => l.id), ["session", "weekly"]);
+		const old = { brand: "claude" as const, limits: [limit({ id: "weekly", label: "7d", obsAt: NOW - 10 })] };
+		assert.deepEqual(mergeEndpoint(fetched, old).limits.map((l) => l.id), ["session"]);
+	});
 	it("passive inserts 5h first", () => {
 		const prev = { brand: "claude" as const, limits: [limit({ label: "7d" })] };
 		assert.deepEqual(mergePassive(prev, "claude", [limit({ label: "5h" })], NOW).limits.map((l) => l.label), ["5h", "7d"]);
 	});
 	it("endpoint decides membership but keeps fresher windows", () => {
-		const prev = { brand: "claude" as const, limits: [limit({ left: 20, obsAt: NOW }), limit({ label: "Gone" })] };
+		const prev = { brand: "claude" as const, limits: [limit({ left: 20, obsAt: NOW }), limit({ label: "Gone", obsAt: NOW - 10 })] };
 		const fetched = { brand: "claude" as const, limits: [limit({ left: 50, obsAt: NOW - 1 }), limit({ label: "7d" })] };
 		const merged = mergeEndpoint(fetched, prev);
 		assert.deepEqual(merged.limits.map((l) => l.label), ["5h", "7d"]);

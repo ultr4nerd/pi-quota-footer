@@ -66,7 +66,7 @@ If a request fails before any data was loaded, the footer shows `usage: no data`
 
 ### Narrow terminals
 
-As the width shrinks, the footer drops, in order: per-model bars, then shortens the other bars, then all bars (quota and context), then reset times and full labels, then the quota section, and finally shortens the model name. The context percentage stays. The line above the editor drops extension statuses first, then shortens the path, and may drop the branch.
+As the width shrinks, the footer drops, in order: per-model bars, then shortens the other bars, then all bars (quota and context), then reset times, reset credits and full labels, then the quota section, and finally shortens the model name. The context percentage stays as long as it fits. The line above the editor drops extension statuses first, then shortens the path, and may drop the branch.
 
 ## Where the numbers come from
 
@@ -76,13 +76,16 @@ As the width shrinks, the footer drops, in order: per-model bars, then shortens 
 | All Claude windows, including per-model limits | Claude's OAuth usage endpoint | At most one request every 15 minutes per account |
 | ChatGPT | ChatGPT's usage endpoint | At most one request every 5 minutes per account |
 
-Requests are also triggered at startup, on model changes, and when a response finishes, but the limits above apply across all pi windows on the machine. After a failure, the wait doubles each time (up to 1 hour), and a server's `Retry-After` is honored.
+Requests are also considered at startup, on model changes, and when a response finishes, but the limits above are shared by all pi windows on the machine: each window checks the shared cache first, and only one window can start a request per account in any given minute. After a failure, the wait doubles each time (up to 1 hour), and a server's `Retry-After` is honored (up to 6 hours).
 
-These usage endpoints are not public, documented APIs and can change without notice. If a response has an unexpected shape, the footer keeps the last good data and reports it in `/quota-footer`. Supported shapes: Claude's `limits` list and the older `five_hour` / `seven_day` / `seven_day_opus` / `seven_day_sonnet` fields; ChatGPT's primary and secondary `rate_limit` windows (other metered features are not shown).
+If the cache directory is not writable, each pi window falls back to its own in-memory cache with the same limits, but windows no longer coordinate with each other; `/quota-footer` says so.
+
+These usage endpoints are not public, documented APIs and can change without notice. If a response has an unexpected shape, the footer keeps the last good data and reports it in `/quota-footer`. A response that omits a window drops it, unless that window was updated from response headers after the request started. Supported shapes: Claude's `limits` list and the older `five_hour` / `seven_day` / `seven_day_opus` / `seven_day_sonnet` fields; ChatGPT's primary and secondary `rate_limit` windows (other metered features are not shown).
 
 ### Privacy and credentials
 
-- A usage request is only made when the active model talks directly to the provider's own API with a subscription login. Custom base URLs and proxies are skipped. This does not cover a network-level proxy configured for the whole process.
+- A usage request is only made when the active model talks directly to the provider's own API with a subscription (OAuth) login. Models or logins with custom base URLs are skipped. This does not cover a network-level proxy configured for the whole process.
+- Claude response headers are read only while the active model passed those checks. pi does not tell extensions which URL a response came from, so this relies on the model's configuration.
 - Usage requests go to fixed first-party URLs (`https://api.anthropic.com/api/oauth/usage`, `https://chatgpt.com/backend-api/wham/usage`) and never follow redirects.
 - Credentials are resolved through pi, which may refresh its own login as it normally does.
 - The cache lives in pi's agent directory (by default `~/.pi/agent/cache/quota-footer/`). It stores quota percentages, labels, timestamps, an error code, and coordination data; ChatGPT entries are keyed by a one-way hash of the account id. It never stores tokens or raw error messages. Files are created with mode `0600`.
@@ -115,9 +118,9 @@ With `codexFallback` on, the footer:
 
 Things to know:
 
-- It is only used when pi itself is signed in to ChatGPT (not with an API key) for an OpenAI model on OpenAI's own API.
+- It is only used when pi itself is signed in to ChatGPT with a subscription login (not an API key) for an OpenAI model on OpenAI's own API.
 - It shows the usage of whatever account Codex is signed in to. If that differs from pi's account, the numbers are for the Codex account.
-- Codex refreshes its own login when you use it. If its login expires, the ChatGPT bars turn dim until you open Codex again.
+- Codex refreshes its own login when you use it. If its login has expired, the ChatGPT bars turn dim on the next check (within about 5 minutes) and no request is made until you open Codex again.
 - This setting is only read from your personal settings file. A project's `.pi/settings.json` cannot turn it on.
 
 ## Settings

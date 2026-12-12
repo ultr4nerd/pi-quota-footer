@@ -4,7 +4,7 @@
  */
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, it } from "node:test";
@@ -23,23 +23,37 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 const theme = realTheme;
 
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+const cacheDir = (agentDir: string) => join(agentDir, "cache", "quota-footer");
+/** Simulate the next slot: remove polling claims. */
+function clearClaims(agentDir: string) {
+	for (const f of readdirSync(cacheDir(agentDir))) if (f.endsWith(".claim")) rmSync(join(cacheDir(agentDir), f));
+}
+/** Make the next request due: no recent attempt and a fresh claim slot. */
+function forceDue(agentDir: string) {
+	const file = join(cacheDir(agentDir), "claude.json");
+	const e = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify({ ...e, attemptAt: 0 }));
+	clearClaims(agentDir);
+}
 const deferred = <T>() => {
 	let resolve!: (v: T) => void;
 	const promise = new Promise<T>((r) => (resolve = r));
 	return { promise, resolve };
 };
 
-function host(t: TestContext, opts: { usage?: () => Response | Promise<Response> } = {}) {
-	const agentDir = mkdtempSync(join(tmpdir(), "qf-agent-"));
+/** Each host is one pi window. Pass `sharedDir` to simulate another window on the same machine. */
+function host(t: TestContext, opts: { usage?: () => Response | Promise<Response> } = {}, sharedDir?: string) {
+	const agentDir = sharedDir ?? mkdtempSync(join(tmpdir(), "qf-agent-"));
 	const prevDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	const realFetch = globalThis.fetch;
 	const calls: string[] = [];
 	let usage = opts.usage ?? (() => Response.json({ limits: [{ kind: "session", group: "session", percent: 40 }, { kind: "x", group: "weekly", percent: 20, scope: { model: { display_name: "Fable" } } }] }));
-	globalThis.fetch = (async (url: string) => {
+	const myFetch = (async (url: string) => {
 		calls.push(String(url));
 		return usage();
 	}) as typeof fetch;
+	globalThis.fetch = myFetch;
 
 	const handlers = new Map<string, (e: unknown, ctx: unknown) => unknown>();
 	let command: any;
@@ -90,10 +104,10 @@ function host(t: TestContext, opts: { usage?: () => Response | Promise<Response>
 	};
 	t.after(async () => {
 		await fire("session_shutdown");
-		globalThis.fetch = realFetch;
+		if (globalThis.fetch === myFetch) globalThis.fetch = realFetch;
 		if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prevDir;
-		rmSync(agentDir, { recursive: true, force: true });
+		if (!sharedDir) rmSync(agentDir, { recursive: true, force: true });
 	});
 	return {
 		ctx,
@@ -139,10 +153,7 @@ it("keeps last good data on an unusable response and backs off", async (t) => {
 	const a = host(t);
 	await a.fire("session_start");
 	a.setUsage(() => Response.json({ limits: [] }));
-	// Force the next attempt to be due.
-	const file = join(a.agentDir, "cache", "quota-footer", "claude.json");
-	const e = JSON.parse(readFileSync(file, "utf8"));
-	writeFileSync(file, JSON.stringify({ ...e, attemptAt: 0 }));
+	forceDue(a.agentDir);
 	await a.fire("agent_settled");
 	assert.equal(a.calls.length, 2);
 	assert.match(a.render()!, /60%/);
@@ -206,4 +217,98 @@ it("does nothing outside the interactive TUI", async (t) => {
 	await a.fire("after_provider_response", { status: 200, headers: { "anthropic-ratelimit-unified-5h-utilization": "0.9" } });
 	assert.equal(a.calls.length, 0);
 	assert.equal(a.render(), undefined);
+});
+
+it("hides the previous subscription immediately when switching to an unrelated model", async (t) => {
+	const a = host(t);
+	await a.fire("session_start");
+	assert.match(a.render()!, /5h/);
+	const gate = deferred<void>();
+	a.gateAuth(gate.promise);
+	a.ctx.model = OTHER;
+	const sel = a.fire("model_select");
+	assert.doesNotMatch(a.render()!, /5h/, "cleared before auth resolves");
+	gate.resolve();
+	await sel;
+});
+
+it("a slow failure cannot overwrite a newer success", async (t) => {
+	const a = host(t);
+	const slow = deferred<Response>();
+	a.setUsage(() => slow.promise);
+	const start = a.fire("session_start");
+	await flush();
+	// Another process succeeds meanwhile (new attempt id).
+	const file = join(a.agentDir, "cache", "quota-footer", "claude.json");
+	const e = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify({ ...e, attemptId: "other", fullAt: Date.now(), error: undefined }));
+	slow.resolve(new Response("nope", { status: 503 }));
+	await start;
+	for (let i = 0; i < 5; i++) await flush();
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).error, undefined);
+});
+
+it("honors a long Retry-After across instances", async (t) => {
+	const a = host(t, { usage: () => new Response("", { status: 429, headers: { "retry-after": "7200" } }) });
+	await a.fire("session_start");
+	const file = join(a.agentDir, "cache", "quota-footer", "claude.json");
+	const e = JSON.parse(readFileSync(file, "utf8"));
+	// Pretend the normal interval and backoff have passed.
+	writeFileSync(file, JSON.stringify({ ...e, attemptAt: 0, failAt: 0 }));
+	clearClaims(a.agentDir);
+	await a.fire("agent_settled");
+	assert.equal(a.calls.length, 1);
+	assert.match(await a.status(), /Rate limited/);
+});
+
+it("an expired Codex login dims cached ChatGPT data without a request", async (t) => {
+	const a = host(t);
+	const codexHome = join(a.agentDir, "codex");
+	mkdirSync(codexHome);
+	const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.y`;
+	writeFileSync(join(codexHome, "auth.json"), JSON.stringify({ tokens: { access_token: jwt(1), account_id: "acct" } }));
+	process.env.CODEX_HOME = codexHome;
+	t.after(() => delete process.env.CODEX_HOME);
+	writeFileSync(join(a.agentDir, "settings.json"), JSON.stringify({ quotaFooter: { codexFallback: true } }));
+	a.ctx.model = { provider: "openai", id: "gpt", name: "GPT", baseUrl: "https://api.openai.com/v1" };
+	a.ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: true, apiKey: "opaque-oauth" });
+	await a.fire("session_start");
+	assert.equal(a.calls.length, 0);
+	assert.match(await a.status(), /Codex CLI login has expired/);
+});
+
+it("does not use ChatGPT usage for non-OAuth OpenAI credentials", async (t) => {
+	const a = host(t);
+	a.ctx.model = { provider: "openai", id: "gpt", name: "GPT", baseUrl: "https://api.openai.com/v1" };
+	a.ctx.modelRegistry.isUsingOAuth = () => false;
+	a.ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: true, apiKey: "opaque-key" });
+	await a.fire("session_start");
+	assert.equal(a.calls.length, 0);
+	assert.match(await a.status(), /not signed in with a ChatGPT subscription/);
+});
+
+it("stops reacting after shutdown even before the footer is disposed", async (t) => {
+	const a = host(t);
+	await a.fire("session_start");
+	await a.fire("session_shutdown");
+	const before = readFileSync(join(a.agentDir, "cache", "quota-footer", "claude.json"), "utf8");
+	await a.fire("after_provider_response", { status: 200, headers: { "anthropic-ratelimit-unified-5h-utilization": "0.9" } });
+	assert.equal(readFileSync(join(a.agentDir, "cache", "quota-footer", "claude.json"), "utf8"), before);
+});
+
+it("a window that loses the polling turn picks up the winner's result", async (t) => {
+	const a = host(t);
+	const slow = deferred<Response>();
+	a.setUsage(() => slow.promise);
+	const first = a.fire("session_start");
+	await flush();
+	// Simulate a second pi window: same agent dir, its own extension instance.
+	const b = host(t, {}, a.agentDir);
+	await b.fire("session_start");
+	assert.equal(a.calls.length + b.calls.length, 1, "only one request");
+	slow.resolve(Response.json({ limits: [{ kind: "session", group: "session", percent: 10 }] }));
+	await first;
+	await new Promise((r) => setTimeout(r, 5_200));
+	for (let i = 0; i < 5; i++) await flush();
+	assert.match(b.render()!, /5h .* 90%/);
 });

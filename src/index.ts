@@ -14,14 +14,15 @@ import { type FooterSettings, SETTINGS_KEY, resolveSettings } from "./settings.t
 import { chatgptSource } from "./sources/chatgpt.ts";
 import { claudeEligible, claudeFromHeaders, claudeSource } from "./sources/claude.ts";
 import { type Brand, ERROR_TEXT, type ErrorCode, type NoSource, QuotaError, type Snapshot, type Source, errorCode } from "./types.ts";
-import { MINUTE, SKEW_MS, countdown, mergeEndpoint, mergePassive, plain, shortenHome } from "./util.ts";
+import { MAX_RETRY_AFTER_MS, MINUTE, SKEW_MS, countdown, mergeEndpoint, mergePassive, plain, shortenHome } from "./util.ts";
 
 /** Minimum time between usage requests per account, across all pi processes. */
 const INTERVAL_MS: Record<Brand, number> = { claude: 15 * MINUTE, chatgpt: 5 * MINUTE };
 const MAX_BACKOFF_MS = 60 * MINUTE;
-const LEASE_MS = 30_000;
-const RECHECK_MS = 5_000;
+/** Claim slot length: at most one process can start a request per key per slot. */
+const SLOT_MS = MINUTE;
 const AUTH_TIMEOUT_MS = 10_000;
+const RECHECK_MS = 5_000;
 const WIDGET_KEY = "quota-footer-header";
 
 function readGlobalSettings(): unknown {
@@ -42,7 +43,7 @@ function nextAllowed(e: CacheEntry | undefined, brand: Brand, now: number): numb
 	const interval = INTERVAL_MS[brand];
 	let next = sane(e.attemptAt, now) + interval;
 	if (e.failCount && e.failAt) next = Math.max(next, sane(e.failAt, now) + Math.min(MAX_BACKOFF_MS, interval * 2 ** (e.failCount - 1)));
-	if (e.retryAt && e.retryAt <= now + MAX_BACKOFF_MS) next = Math.max(next, e.retryAt);
+	if (e.retryAt && e.retryAt <= now + MAX_RETRY_AFTER_MS + SKEW_MS) next = Math.max(next, e.retryAt);
 	return next;
 }
 
@@ -66,7 +67,7 @@ export default function quotaFooter(pi: ExtensionAPI) {
 	let selRev = 0; // bumped on model changes: late work for an older selection is dropped
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let recheck: ReturnType<typeof setTimeout> | undefined;
-	let inflight: AbortController | undefined;
+	let inflight: { ac: AbortController; key: string } | undefined;
 	let running = false;
 	let pending = false;
 
@@ -76,9 +77,6 @@ export default function quotaFooter(pi: ExtensionAPI) {
 	let noData = false;
 	let staleAll = false;
 	let lastError: ErrorCode | undefined;
-	let cacheBroken = false;
-	let localAttemptAt = 0; // used when the shared cache is not writable
-	let heldLease: { key: string; token: string } | undefined;
 	let lastReason = "No model selected yet.";
 
 	let footerId = 0;
@@ -90,27 +88,16 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		settings = resolveSettings((pi.getSettings() as Record<string, unknown>)[SETTINGS_KEY], readGlobalSettings());
 	}
 
-	function releaseLease() {
-		const lease = heldLease;
-		heldLease = undefined;
-		if (!lease) return;
-		try {
-			cache.transact(lease.key, (prev) => (prev?.leaseToken === lease.token ? { ...prev, leaseUntil: undefined, leaseToken: undefined } : undefined));
-		} catch {
-			/* the lease expires on its own */
-		}
-	}
-
 	function stopWork() {
 		gen++;
-		inflight?.abort();
+		inflight?.ac.abort();
 		inflight = undefined;
 		if (timer) clearInterval(timer);
 		if (recheck) clearTimeout(recheck);
 		timer = recheck = undefined;
-		releaseLease();
 	}
 
+	/** Re-read the shared cache shortly, to pick up another pi window's result. */
 	function recheckSoon() {
 		if (recheck) return;
 		const myGen = gen;
@@ -235,53 +222,47 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		if (!ctx || ctx.mode !== "tui" || !owned) return;
 		const myGen = gen;
 		const mySel = selRev;
-		const current = () => myGen === gen && mySel === selRev;
+		const current = () => myGen === gen && mySel === selRev && owned;
 
 		const source = await resolveSource(ctx);
 		if (!current()) return;
 		if (!("key" in source)) {
 			lastReason = source.reason;
 			setActive("", null);
+			inflight?.ac.abort();
 			return requestRender?.();
 		}
 		lastReason = "";
 		setActive(source.key, source.brand);
+		if (inflight && inflight.key !== source.key) inflight.ac.abort(); // previous account's request
 		const key = source.key;
 		const brand = source.brand;
 		const now = Date.now();
 
-		// Decide and claim under the cache lock, so only one process fetches per account.
-		const token = randomUUID();
-		let claimed = false;
-		let entry: CacheEntry | undefined;
-		try {
-			entry = cache.transact(key, (prev) => {
-				const leased = !!prev?.leaseUntil && prev.leaseUntil > now && prev.leaseUntil <= now + LEASE_MS + SKEW_MS;
-				if (leased || now < nextAllowed(prev, brand, now)) return undefined;
-				claimed = true;
-				return { snap: null, ...prev, attemptAt: now, leaseUntil: now + LEASE_MS, leaseToken: token };
-			});
-			cacheBroken = false;
-		} catch {
-			// Cache unusable: fall back to in-process polling at the same interval.
-			cacheBroken = true;
-			claimed = now - localAttemptAt >= INTERVAL_MS[brand];
-		}
+		const entry = cache.read(key, now);
 		if (entry?.snap) snap = entry.snap;
-		if (entry) {
-			lastError = entry.error;
-			staleAll = entry.error === "codex_login_expired" || entry.error === "login_expired";
-		}
-		if (!claimed) {
-			if (entry?.leaseUntil && entry.leaseUntil > now && entry.leaseToken !== token) recheckSoon(); // pick up the other process's result
-			if (!snap && lastError) noData = true;
-			return requestRender?.();
-		}
+		lastError = source.expired ?? entry?.error;
+		staleAll = !!source.expired || entry?.error === "codex_login_expired" || entry?.error === "login_expired";
+		noData = !snap?.limits.length && !!lastError;
+		requestRender?.();
 
-		localAttemptAt = now;
-		if (!cacheBroken) heldLease = { key, token };
+		if (source.expired || inflight) return;
+		if (now < nextAllowed(entry, brand, now)) {
+			// Another window started a request moments ago and hasn't finished: check back soon.
+			const pendingElsewhere = !!entry?.attemptAt && entry.attemptAt > (entry.fullAt ?? 0) && entry.attemptAt > (entry.failAt ?? 0) && now - entry.attemptAt < SLOT_MS;
+			if (pendingElsewhere) recheckSoon();
+			return;
+		}
+		// Win this slot's polling turn; exactly one pi process can.
+		if (!cache.claim(key, Math.floor(now / SLOT_MS))) {
+			recheckSoon(); // another window is fetching
+			return;
+		}
+		const attemptId = randomUUID();
+		cache.update(key, (prev) => ({ snap: null, ...prev, attemptAt: now, attemptId }), now);
+
 		const ac = new AbortController();
-		inflight = ac;
+		inflight = { ac, key };
 		let fetched: Snapshot | undefined;
 		let failure: QuotaError | undefined;
 		try {
@@ -289,42 +270,29 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		} catch (err) {
 			failure = err instanceof QuotaError ? err : new QuotaError(errorCode(err));
 		} finally {
-			if (inflight === ac) inflight = undefined;
+			if (inflight?.ac === ac) inflight = undefined;
 		}
-		if (myGen !== gen) return; // torn down: stopWork released the lease
-		if (ac.signal.aborted) {
-			releaseLease(); // the model changed mid-request; let the next attempt go ahead
-			return;
-		}
+		if (myGen !== gen || ac.signal.aborted) return; // torn down or switched accounts
 
-		const commit = (prev: CacheEntry | undefined): CacheEntry => {
+		const stored = cache.update(key, (prev) => {
 			const base: CacheEntry = { ...prev, snap: prev?.snap ?? null };
-			if (prev?.leaseToken === token) {
-				base.leaseUntil = undefined;
-				base.leaseToken = undefined;
+			if (fetched) {
+				return { ...base, snap: mergeEndpoint(fetched, base.snap), fullAt: Date.now(), failCount: 0, failAt: undefined, retryAt: undefined, error: undefined };
 			}
-			if (fetched) return { ...base, snap: mergeEndpoint(fetched, prev?.snap ?? null), fullAt: Date.now(), failCount: 0, failAt: undefined, retryAt: undefined, error: undefined };
-			const code = failure?.code ?? "network";
+			// Only the latest attempt may record a failure (a newer one may have succeeded meanwhile).
+			if (prev?.attemptId !== attemptId) return base;
 			return {
 				...base,
 				failCount: Math.min(10, (prev?.failCount ?? 0) + 1),
 				failAt: Date.now(),
 				retryAt: failure?.retryAfterMs ? Date.now() + failure.retryAfterMs : undefined,
-				error: code,
+				error: failure?.code ?? "network",
 			};
-		};
-		let stored: CacheEntry | undefined;
-		try {
-			stored = cache.transact(key, commit);
-		} catch {
-			cacheBroken = true;
-			stored = commit({ snap });
-		}
-		if (heldLease?.token === token) heldLease = undefined;
-		if (!current()) return; // selection changed meanwhile: data is cached, not shown
+		});
+		if (!current() || activeKey !== key) return; // data is cached for later, not shown now
 
-		snap = stored?.snap ?? snap;
-		lastError = stored?.error;
+		snap = stored.snap ?? snap;
+		lastError = stored.error;
 		staleAll = lastError === "codex_login_expired" || lastError === "login_expired";
 		noData = !snap?.limits.length && !!lastError;
 		requestRender?.();
@@ -336,13 +304,8 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		const now = Date.now();
 		const updates = claudeFromHeaders(event.headers as Record<string, unknown>, now);
 		if (!updates.length) return;
-		let stored: CacheEntry | undefined;
-		try {
-			stored = cache.transact("claude", (prev) => ({ ...prev, snap: mergePassive(prev?.snap ?? null, "claude", updates, now) }));
-		} catch {
-			stored = { snap: mergePassive(snap, "claude", updates, now) };
-		}
-		if (activeKey === "claude" && stored?.snap) {
+		const stored = cache.update("claude", (prev) => ({ ...prev, snap: mergePassive(prev?.snap ?? null, "claude", updates, now) }), now);
+		if (activeKey === "claude" && stored.snap) {
 			snap = stored.snap;
 			noData = false;
 			requestRender?.();
@@ -370,7 +333,13 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		ctxRef = ctx;
 		if (!owned) return;
 		selRev++;
-		inflight?.abort(); // a fetch for the previous model is no longer relevant
+		// Hide the previous subscription's numbers right away if the new model can't share them.
+		const p = ctx.model?.provider;
+		const family: Brand | null = p === "anthropic" ? "claude" : p === "openai" || p === "openai-codex" ? "chatgpt" : null;
+		if (family !== activeBrand) {
+			setActive("", null);
+			requestRender?.();
+		}
 		void refresh();
 	});
 	pi.on("turn_end", async () => {
@@ -382,6 +351,7 @@ export default function quotaFooter(pi: ExtensionAPI) {
 	});
 	pi.on("session_shutdown", async () => {
 		shuttingDown = true;
+		owned = false;
 		stopWork();
 		ctxRef = undefined;
 	});
@@ -401,18 +371,13 @@ export default function quotaFooter(pi: ExtensionAPI) {
 					lines.push(`  ${plain(l.label)}: ${Math.floor(l.left)}% left${cd ? `, resets in ${cd}` : ""} (updated ${age}m ago)`);
 				}
 				if (!snap?.limits.length) lines.push("  No data yet.");
-				let entry: CacheEntry | undefined;
-				try {
-					entry = cache.read(activeKey);
-				} catch {
-					entry = undefined;
-				}
+				const entry = cache.read(activeKey);
 				if (entry?.fullAt) lines.push(`Last usage request: ${Math.max(0, Math.round((now - entry.fullAt) / MINUTE))}m ago`);
 				if (lastError) {
 					const wait = activeBrand ? nextAllowed(entry, activeBrand, now) - now : 0;
 					lines.push(`Last error: ${ERROR_TEXT[lastError]}${wait > 0 ? ` Next try in ~${Math.ceil(wait / MINUTE)}m.` : ""}`);
 				}
-				if (cacheBroken) lines.push("The cache directory is not writable; each pi window polls on its own.");
+				if (cache.broken) lines.push("The cache directory is not writable; this pi window polls on its own.");
 			}
 			lines.push(`Codex fallback: ${settings.codexFallback ? "on" : "off"} · palette: ${settings.palette}`);
 			ctx.ui.notify(lines.join("\n"), "info");
