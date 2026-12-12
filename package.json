@@ -2,17 +2,45 @@
   "name": "pi-quota-footer",
   "version": "0.1.0",
   "description": "A pi footer that shows your Claude and ChatGPT subscription quota with pace markers, plus model and context usage.",
-  "keywords": ["pi-package", "pi", "footer", "statusline", "quota", "usage", "claude", "chatgpt", "codex"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "footer",
+    "statusline",
+    "quota",
+    "usage",
+    "claude",
+    "chatgpt",
+    "codex"
+  ],
+  "author": "ultr4nerd",
   "license": "MIT",
+  "homepage": "https://github.com/ultr4nerd/pi-quota-footer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ultr4nerd/pi-quota-footer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ultr4nerd/pi-quota-footer/issues"
+  },
   "type": "module",
-  "files": ["src", "README.md", "CHANGELOG.md", "LICENSE"],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "image": "https://raw.githubusercontent.com/ultr4nerd/pi-quota-footer/main/docs/screenshot.png"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "screenshot": "node scripts/screenshot.ts ultramarine > docs/screenshot.svg && rsvg-convert -z 2 docs/screenshot.svg -o docs/screenshot.png"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

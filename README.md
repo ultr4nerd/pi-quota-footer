@@ -2,13 +2,7 @@
 
 A footer for [pi](https://pi.dev) that shows how much of your **Claude** or **ChatGPT** subscription you have left, whether you are on pace, and how full the context window is.
 
-```
-~/projects/app • fix-login                                                         main
-────────────────────────────────────────────────────────────────────────────────────────
->
-────────────────────────────────────────────────────────────────────────────────────────
-5h ▮▮▮▮▮▮▮▮▮▮ 60% 2h00m  7d ▮▮▮▮▮▮▮▮▮▮ 40% 1d7h  Fable ▮▮▮▮▮▮▮▮▮▮ 99% 1d7h  │ Opus 5.5 ▮▮▮▮▮▮▮▮▮▮ 13%
-```
+![pi-quota-footer showing Claude and ChatGPT quota bars in every state](https://raw.githubusercontent.com/ultr4nerd/pi-quota-footer/main/docs/screenshot.png)
 
 - **Quota bars** for the 5-hour session, the weekly limit, and per-model weekly limits when your plan reports them.
 - **Pace marker**: one underlined cell per bar shows where you would be if you spread the quota evenly over the window.
@@ -21,6 +15,8 @@ Tested with pi 1.10. Interactive terminal (TUI) only.
 ## Install
 
 ```bash
+pi install npm:pi-quota-footer
+# or from GitHub
 pi install git:github.com/ultr4nerd/pi-quota-footer
 ```
 
@@ -173,6 +169,8 @@ pi -e ./src/index.ts
 ```
 
 pi provides `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` at runtime; they are only dev dependencies here.
+
+`npm run screenshot` regenerates `docs/screenshot.png` from mock data (needs `rsvg-convert`).
 
 ## License
 
