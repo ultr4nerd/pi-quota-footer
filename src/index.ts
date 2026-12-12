@@ -69,10 +69,12 @@ export default function quotaFooter(pi: ExtensionAPI) {
 	let recheck: ReturnType<typeof setTimeout> | undefined;
 	let inflight: { ac: AbortController; key: string } | undefined;
 	let running = false;
+	let runningSel = -1;
 	let pending = false;
 
 	let activeKey = ""; // cache key of the selected subscription ("" = none)
 	let activeBrand: Brand | null = null;
+	let activeProvider: string | undefined;
 	let snap: Snapshot | null = null;
 	let noData = false;
 	let staleAll = false;
@@ -202,18 +204,20 @@ export default function quotaFooter(pi: ExtensionAPI) {
 
 	/** Coalesced: at most one refresh runs per process; triggers during a run cause one rerun. */
 	async function refresh() {
-		if (running) {
+		// A run for an older selection is not waited for: its results are discarded anyway.
+		if (running && runningSel === selRev) {
 			pending = true;
 			return;
 		}
 		running = true;
+		const mySel = (runningSel = selRev);
 		try {
 			do {
 				pending = false;
 				await refreshOnce();
-			} while (pending && owned);
+			} while (pending && owned && mySel === selRev);
 		} finally {
-			running = false;
+			if (runningSel === mySel) running = false;
 		}
 	}
 
@@ -234,7 +238,11 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		}
 		lastReason = "";
 		setActive(source.key, source.brand);
-		if (inflight && inflight.key !== source.key) inflight.ac.abort(); // previous account's request
+		activeProvider = ctx.model?.provider;
+		if (inflight && inflight.key !== source.key) {
+			inflight.ac.abort(); // previous account's request
+			inflight = undefined;
+		}
 		const key = source.key;
 		const brand = source.brand;
 		const now = Date.now();
@@ -258,6 +266,8 @@ export default function quotaFooter(pi: ExtensionAPI) {
 			recheckSoon(); // another window is fetching
 			return;
 		}
+		// Re-check after winning: a window may have just started a request in the previous slot.
+		if (now < nextAllowed(cache.read(key, now), brand, now)) return;
 		const attemptId = randomUUID();
 		cache.update(key, (prev) => ({ snap: null, ...prev, attemptAt: now, attemptId }), now);
 
@@ -277,7 +287,9 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		const stored = cache.update(key, (prev) => {
 			const base: CacheEntry = { ...prev, snap: prev?.snap ?? null };
 			if (fetched) {
-				return { ...base, snap: mergeEndpoint(fetched, base.snap), fullAt: Date.now(), failCount: 0, failAt: undefined, retryAt: undefined, error: undefined };
+				const merged = { ...base, snap: mergeEndpoint(fetched, base.snap), fullAt: Date.now() };
+				// A newer attempt's error/backoff stays; only the latest attempt resets it.
+				return prev?.attemptId !== attemptId ? merged : { ...merged, failCount: 0, failAt: undefined, retryAt: undefined, error: undefined };
 			}
 			// Only the latest attempt may record a failure (a newer one may have succeeded meanwhile).
 			if (prev?.attemptId !== attemptId) return base;
@@ -334,9 +346,8 @@ export default function quotaFooter(pi: ExtensionAPI) {
 		if (!owned) return;
 		selRev++;
 		// Hide the previous subscription's numbers right away if the new model can't share them.
-		const p = ctx.model?.provider;
-		const family: Brand | null = p === "anthropic" ? "claude" : p === "openai" || p === "openai-codex" ? "chatgpt" : null;
-		if (family !== activeBrand) {
+		// Same provider usually means the same login; a different provider may be another account.
+		if (ctx.model?.provider !== activeProvider) {
 			setActive("", null);
 			requestRender?.();
 		}

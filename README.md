@@ -156,8 +156,11 @@ Add a `quotaFooter` object to `~/.pi/agent/settings.json` (or a project's `.pi/s
 ## Limitations
 
 - Claude and ChatGPT subscriptions only.
-- Several Claude accounts on one machine share one cache entry.
+- Several Claude accounts on one machine share one cache entry. After switching accounts (logging in again), numbers may briefly show the previous account until the next update.
 - Interactive terminal only (not RPC, JSON, or print mode).
+- Coordination between pi windows is best effort and uses no locks. If two windows write the cache at the same instant, the last write wins; at worst one reading is lost until the next update. Requests can very rarely start twice right at a minute boundary.
+- Large system clock jumps can briefly let an extra request through or delay one.
+- Claude response headers are attributed to the active model's configuration; pi does not expose which URL a response came from.
 
 ## Development
 

@@ -46,6 +46,7 @@ export function painterFor(theme: Theme, palette: Palette): Painter {
 		model: (s) => theme.style(s, { fg: colors.model }),
 		label: (s) => theme.fg("muted", s),
 		dim: (s) => theme.fg("dim", s),
-		underline: (s) => theme.underline(s),
+		// Raw SGR so the pace marker never depends on the color library's detected level.
+		underline: (s) => `\x1b[4m${s}\x1b[24m`,
 	};
 }

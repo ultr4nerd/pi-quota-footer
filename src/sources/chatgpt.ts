@@ -61,9 +61,12 @@ export async function chatgptSource(ctx: ExtensionContext, opts: { codexFallback
 
 	let creds: Credentials | null = null;
 	const piAccount = jwtPayload(piToken)[AUTH_CLAIM]?.chatgpt_account_id;
-	if (typeof piAccount === "string" && piAccount) creds = { token: piToken, accountId: piAccount, fromCodex: false };
-	else if (opts.codexFallback) creds = codexLogin();
-	else {
+	// The `openai` provider's direct sign-in can't read usage even when it carries an account,
+	// so with the opt-in on, prefer the Codex login there.
+	if (model.provider === "openai" && opts.codexFallback) creds = codexLogin();
+	if (!creds && typeof piAccount === "string" && piAccount) creds = { token: piToken, accountId: piAccount, fromCodex: false };
+	else if (!creds && opts.codexFallback) creds = codexLogin();
+	if (!creds && !opts.codexFallback) {
 		return {
 			reason:
 				"ChatGPT: pi's ChatGPT sign-in cannot read subscription usage. Set quotaFooter.codexFallback " +
