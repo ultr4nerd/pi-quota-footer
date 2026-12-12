@@ -1,0 +1,30 @@
+{
+  "name": "pi-quota-footer",
+  "version": "0.1.0",
+  "description": "A pi footer that shows your Claude and ChatGPT subscription quota with pace markers, plus model and context usage.",
+  "keywords": ["pi-package", "pi", "footer", "statusline", "quota", "usage", "claude", "chatgpt", "codex"],
+  "license": "MIT",
+  "type": "module",
+  "files": ["src", "README.md", "CHANGELOG.md", "LICENSE"],
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
