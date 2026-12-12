@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
-import { HttpError, type Limit, type Snapshot } from "./types.ts";
+import { type Limit, QuotaError, type Snapshot, httpError } from "./types.ts";
 
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
+export const DAY = 24 * HOUR;
 
-/** Show a window as stale if it was not observed for this long. */
+/** A window not observed for this long is shown as stale. */
 export const STALE_MS = 30 * MINUTE;
+/** Tolerated clock skew between pi processes / stored timestamps. */
+export const SKEW_MS = 5 * MINUTE;
+/** Longest plausible quota window and reset horizon. */
+export const MAX_WINDOW_MS = 60 * DAY;
 
 export const clampPct = (n: number): number => Math.max(0, Math.min(100, n));
 
@@ -14,15 +19,32 @@ export const finite = (v: unknown): number | null => (typeof v === "number" && N
 /** Opaque, non-reversible id for cache keys. */
 export const hashId = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 12);
 
+/** Strict decimal number from a string or number (no hex, exponents or blanks). */
+export function decimal(v: unknown): number | null {
+	if (typeof v === "number") return Number.isFinite(v) ? v : null;
+	if (typeof v !== "string" || !/^\s*-?\d+(\.\d+)?\s*$/.test(v)) return null;
+	return Number(v);
+}
+
 /** Epoch seconds in a plausible range → epoch ms. */
 export function epochSecondsToMs(v: unknown): number | null {
-	const n = typeof v === "string" && v.trim() ? Number(v) : finite(v);
-	return n !== null && Number.isFinite(n) && n > 1e9 && n < 1e11 ? n * 1000 : null;
+	const n = decimal(v);
+	return n !== null && n > 1e9 && n < 1e11 ? n * 1000 : null;
 }
 
 export function isoToMs(v: unknown): number | null {
 	const t = typeof v === "string" ? Date.parse(v) : Number.NaN;
 	return Number.isFinite(t) ? t : null;
+}
+
+/** Drop reset times that are absurd relative to `now`. */
+export function plausibleReset(t: number | null, now: number): number | null {
+	return t !== null && t > now - DAY && t < now + MAX_WINDOW_MS ? t : null;
+}
+
+/** Positive window length up to MAX_WINDOW_MS, else null. */
+export function plausibleWindow(ms: number | null): number | null {
+	return ms !== null && ms > 0 && ms <= MAX_WINDOW_MS ? ms : null;
 }
 
 export function origin(url: string | undefined): string | null {
@@ -43,17 +65,33 @@ export function jwtPayload(token: string | undefined): Record<string, any> {
 	}
 }
 
-/** Plain single-line text: strips escape sequences and control characters. */
+const MAX_TEXT = 120;
+
+/** Plain single-line text: strips escape sequences and C0/C1 control characters. */
 export function plain(s: string): string {
-	return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)?/g, "").replace(/[\x00-\x1f\x7f]+/g, " ");
+	return s
+		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replace(/\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)?/g, "")
+		.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+		.slice(0, MAX_TEXT * 2);
 }
 
-/** Extension status text: keeps SGR styling, drops other escapes, controls and newlines. */
+/**
+ * Extension status text: keeps SGR styling only, drops other escapes and controls, and ends
+ * with a full reset so its styling cannot bleed into what follows.
+ */
 export function statusText(s: string): string {
-	return s
+	const cleaned = s
 		.replace(/\x1b(?!\[[0-9;]*m)/g, "")
-		.replace(/[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f]+/g, " ")
+		.replace(/[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]+/g, " ")
 		.replace(/\t/g, " ");
+	return /\x1b\[/.test(cleaned) ? `${cleaned}\x1b[0m` : cleaned;
+}
+
+/** First grapheme (for compact labels), safe for emoji and combining marks. */
+export function firstGrapheme(s: string): string {
+	for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)) return segment;
+	return "";
 }
 
 export function shortenHome(path: string, home: string, sep: string): string {
@@ -62,7 +100,7 @@ export function shortenHome(path: string, home: string, sep: string): string {
 	return path.startsWith(home + sep) ? "~" + path.slice(home.length) : path;
 }
 
-/** "42m", "3h05m", "1d7h". Empty when unknown or already passed. */
+/** "42m", "3h05m", "1d7h" (rounded down). Empty when unknown or already passed. */
 export function countdown(resetAt: number | null, now: number): string {
 	if (!resetAt) return "";
 	const ms = resetAt - now;
@@ -74,9 +112,9 @@ export function countdown(resetAt: number | null, now: number): string {
 	return `${Math.floor(h / 24)}d${h % 24}h`;
 }
 
-/** A window is stale if not observed recently or if its reset already passed. */
+/** Stale: observed STALE_MS or more ago, observed "in the future", or its reset already passed. */
 export function isStale(l: Limit, now: number): boolean {
-	return now - l.obsAt > STALE_MS || (l.resetAt !== null && l.resetAt <= now);
+	return now - l.obsAt >= STALE_MS || l.obsAt > now + SKEW_MS || (l.resetAt !== null && l.resetAt <= now);
 }
 
 /**
@@ -84,7 +122,7 @@ export function isStale(l: Limit, now: number): boolean {
  * over the window (i.e. the share of time left). Fill past it = ahead of pace.
  */
 export function paceCell(l: Limit, cells: number, now: number): number | null {
-	if (!l.resetAt || !l.windowMs || cells <= 0 || l.resetAt <= now) return null;
+	if (!l.resetAt || !l.windowMs || l.windowMs <= 0 || cells <= 0 || l.resetAt <= now) return null;
 	const timeLeft = Math.max(0, Math.min(1, (l.resetAt - now) / l.windowMs));
 	return Math.max(0, Math.min(cells - 1, Math.round(timeLeft * cells) - 1));
 }
@@ -99,27 +137,36 @@ export function contextLevel(pct: number): 0 | 1 | 2 | 3 {
 	return pct >= 95 ? 3 : pct >= 85 ? 2 : pct >= 70 ? 1 : 0;
 }
 
-/** Endpoint results decide which windows exist; newer passive observations win per window. */
+/**
+ * Endpoint results decide which windows exist. A window observed (e.g. from response headers)
+ * after the endpoint request started keeps its numbers.
+ */
 export function mergeEndpoint(fetched: Snapshot, prev: Snapshot | null): Snapshot {
-	const byLabel = new Map((prev?.limits ?? []).map((l) => [l.label, l]));
+	const byId = new Map((prev?.limits ?? []).map((l) => [l.id, l]));
 	return {
 		...fetched,
 		limits: fetched.limits.map((l) => {
-			const old = byLabel.get(l.label);
-			return old && old.obsAt > l.obsAt ? { ...l, ...old, scoped: l.scoped, short: l.short } : l;
+			const old = byId.get(l.id);
+			return old && old.obsAt > l.obsAt ? { ...l, left: old.left, resetAt: old.resetAt ?? l.resetAt, obsAt: old.obsAt } : l;
 		}),
 	};
 }
 
-/** Passive updates (response headers) only touch the windows they carry. */
-export function mergePassive(prev: Snapshot | null, brand: Snapshot["brand"], updates: Limit[]): Snapshot {
+/**
+ * Passive updates (response headers) only touch the windows they carry, never overwrite newer
+ * data, and keep a still-valid reset time when the update has none.
+ */
+export function mergePassive(prev: Snapshot | null, brand: Snapshot["brand"], updates: Limit[], now: number): Snapshot {
 	const limits = [...(prev?.limits ?? [])];
 	for (const u of updates) {
-		const i = limits.findIndex((l) => l.label === u.label);
+		const i = limits.findIndex((l) => l.id === u.id);
 		if (i >= 0) {
-			if (limits[i].obsAt <= u.obsAt) limits[i] = { ...limits[i], ...u, scoped: limits[i].scoped };
+			const old = limits[i];
+			if (old.obsAt > u.obsAt) continue;
+			const resetAt = u.resetAt ?? (old.resetAt !== null && old.resetAt > now ? old.resetAt : null);
+			limits[i] = { ...old, left: u.left, resetAt, windowMs: u.windowMs ?? old.windowMs, obsAt: u.obsAt };
 		} else {
-			limits.splice(u.label === "5h" ? 0 : Math.min(1, limits.length), 0, u);
+			limits.splice(u.id === "session" ? 0 : Math.min(1, limits.length), 0, u);
 		}
 	}
 	return { brand, limits, extra: prev?.extra };
@@ -127,11 +174,17 @@ export function mergePassive(prev: Snapshot | null, brand: Snapshot["brand"], up
 
 export function parseRetryAfter(v: string | null, now = Date.now()): number | null {
 	if (!v) return null;
-	const secs = Number(v);
-	if (v.trim() !== "" && Number.isFinite(secs) && secs >= 0) return secs * 1000;
-	const at = Date.parse(v);
-	return Number.isFinite(at) ? Math.max(0, at - now) : null;
+	const secs = decimal(v);
+	const ms = secs !== null ? secs * 1000 : Date.parse(v) - now;
+	return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 6 * HOUR) : null;
 }
+
+/** Header values must be visible ASCII; otherwise fetch() would throw with the value in its message. */
+export function assertHeaderSafe(...values: string[]): void {
+	for (const v of values) if (!/^[\x21-\x7e]+$/.test(v)) throw new QuotaError("bad_credentials");
+}
+
+const MAX_BODY_BYTES = 256 * 1024;
 
 /** GET JSON without following redirects (credentials must never reach another origin). */
 export async function getJson(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<unknown> {
@@ -140,6 +193,12 @@ export async function getJson(url: string, headers: Record<string, string>, sign
 		redirect: "error",
 		signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
 	});
-	if (!res.ok) throw new HttpError(res.status, parseRetryAfter(res.headers.get("retry-after")));
-	return res.json();
+	if (!res.ok) throw httpError(res.status, parseRetryAfter(res.headers.get("retry-after")));
+	const text = await res.text();
+	if (text.length > MAX_BODY_BYTES) throw new QuotaError("bad_payload");
+	try {
+		return JSON.parse(text);
+	} catch {
+		throw new QuotaError("bad_payload");
+	}
 }

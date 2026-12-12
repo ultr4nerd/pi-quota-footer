@@ -38,9 +38,19 @@ describe("parseClaudeUsage", () => {
 		const snap = parseClaudeUsage({ limits: [{ kind: "session", group: "session", percent: 140 }] }, NOW);
 		assert.equal(snap.limits[0].left, 0);
 	});
-	it("throws on unknown shapes so previous data is kept", () => {
+	it("throws on unknown or empty shapes so previous data is kept", () => {
 		assert.throws(() => parseClaudeUsage({ something: "else" }, NOW));
 		assert.throws(() => parseClaudeUsage(null, NOW));
+		assert.throws(() => parseClaudeUsage({ limits: [] }, NOW));
+		assert.throws(() => parseClaudeUsage({ limits: [{ kind: "x" }] }, NOW));
+	});
+	it("reads legacy per-model weekly limits", () => {
+		const snap = parseClaudeUsage({ seven_day: { utilization: 50 }, seven_day_opus: { utilization: 10 } }, NOW);
+		assert.deepEqual(snap.limits.map((l) => [l.id, l.label, l.scoped]), [["weekly", "7d", false], ["weekly:opus", "Opus", true]]);
+	});
+	it("infers the session window from kind alone and ignores inherited keys", () => {
+		const snap = parseClaudeUsage({ limits: [{ kind: "session", percent: 5 }, { kind: "x", group: "constructor", percent: 5 }] }, NOW);
+		assert.deepEqual(snap.limits.map((l) => [l.id, l.windowMs]), [["session", 5 * 3600_000]]);
 	});
 	it("sanitizes model names", () => {
 		const snap = parseClaudeUsage({ limits: [{ kind: "weekly_scoped", group: "weekly", percent: 1, scope: { model: { display_name: "Fa\nble\x1b[31m" } } }] }, NOW);
@@ -53,19 +63,22 @@ describe("claudeFromHeaders", () => {
 		const out = claudeFromHeaders(
 			{
 				"anthropic-ratelimit-unified-5h-utilization": "0.36",
-				"anthropic-ratelimit-unified-5h-reset": "1797051600",
+				"anthropic-ratelimit-unified-5h-reset": String(NOW / 1000 + 3600),
 				"Anthropic-Ratelimit-Unified-7d-Utilization": "0.6",
 			},
 			NOW,
 		);
 		assert.deepEqual(out.map((l) => [l.label, Math.round(l.left), l.resetAt]), [
-			["5h", 64, 1797051600000],
+			["5h", 64, NOW + 3600_000],
 			["7d", 40, null],
 		]);
 	});
-	it("ignores blank and invalid values", () => {
+	it("ignores blank, hex and invalid values", () => {
 		assert.deepEqual(
-			claudeFromHeaders({ "anthropic-ratelimit-unified-5h-utilization": " ", "anthropic-ratelimit-unified-7d-utilization": "abc" }, NOW),
+			claudeFromHeaders(
+				{ "anthropic-ratelimit-unified-5h-utilization": " ", "anthropic-ratelimit-unified-7d-utilization": "0x1" },
+				NOW,
+			),
 			[],
 		);
 	});
@@ -76,7 +89,7 @@ describe("parseChatGptUsage", () => {
 		const snap = parseChatGptUsage(
 			{
 				rate_limit: {
-					primary_window: { used_percent: 9, limit_window_seconds: 18000, reset_at: 1797056866 },
+					primary_window: { used_percent: 9, limit_window_seconds: 18000, reset_at: NOW / 1000 + 7200 },
 					secondary_window: { used_percent: 4, limit_window_seconds: 604800, reset_after_seconds: 3600 },
 				},
 				rate_limit_reset_credits: { available_count: 2 },
@@ -87,12 +100,23 @@ describe("parseChatGptUsage", () => {
 			["5h", 91],
 			["7d", 96],
 		]);
-		assert.equal(snap.limits[0].resetAt, 1797056866000);
+		assert.equal(snap.limits[0].resetAt, NOW + 7200_000);
 		assert.equal(snap.limits[1].resetAt, NOW + 3600_000);
 		assert.equal(snap.extra, "2 resets");
 	});
-	it("throws on unknown shapes", () => {
+	it("throws on unknown or empty shapes", () => {
 		assert.throws(() => parseChatGptUsage({ nope: true }, NOW));
+		assert.throws(() => parseChatGptUsage({ rate_limit: null }, NOW));
+		assert.throws(() => parseChatGptUsage({ rate_limit: {} }, NOW));
+	});
+	it("bounds durations and credits", () => {
+		const snap = parseChatGptUsage(
+			{ rate_limit: { primary_window: { used_percent: 1, limit_window_seconds: 1e300, reset_after_seconds: 1e300 } }, rate_limit_reset_credits: { available_count: 2.5 } },
+			NOW,
+		);
+		assert.equal(snap.limits[0].windowMs, null);
+		assert.equal(snap.limits[0].resetAt, null);
+		assert.equal(snap.extra, undefined);
 	});
 });
 

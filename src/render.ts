@@ -45,6 +45,8 @@ export interface FooterInput {
 	snap: Snapshot | null;
 	/** A subscription is active but nothing could be loaded yet. */
 	noData: boolean;
+	/** Show every window as stale (e.g. the login used for usage has expired). */
+	staleAll?: boolean;
 	modelName: string;
 	/** Context usage percent, null if unknown; undefined if not available at all. */
 	contextPercent: number | null | undefined;
@@ -58,7 +60,7 @@ function usageText(input: FooterInput, tier: Tier, p: Painter): string {
 	if (!snap?.limits.length) return input.noData ? p.dim("usage: no data") : "";
 	let anyStale = false;
 	const parts = snap.limits.map((l) => {
-		const stale = isStale(l, now);
+		const stale = !!input.staleAll || isStale(l, now);
 		anyStale ||= stale;
 		const paint = (s: string) => (stale ? p.dim(s) : p.usage(usageLevel(l.left), s));
 		const cells = l.scoped && !tier.scopedBars ? 0 : tier.bars;
@@ -78,7 +80,7 @@ function usageText(input: FooterInput, tier: Tier, p: Painter): string {
 			(cd ? p.dim(` ${cd}`) : "")
 		);
 	});
-	const extra = tier.bars && snap.extra ? p.dim(`  ${plain(snap.extra)}`) : "";
+	const extra = tier.resets && snap.extra ? p.dim(`  ${plain(snap.extra)}`) : "";
 	return parts.join("  ") + extra + (anyStale ? p.dim(" ?") : "");
 }
 

@@ -9,15 +9,24 @@ interface Colors {
 	model: Color;
 }
 
-// Catppuccin Mocha (dark) and Latte (light): green, yellow, peach, red, lavender, mauve.
-const CATPPUCCIN = {
+// Catppuccin-inspired: Mocha on dark themes, Latte on light ones.
+// green, yellow, peach, red, blue-lavender, mauve.
+const CATPPUCCIN_HEX = {
 	dark: ["#a6e3a1", "#f9e2af", "#fab387", "#f38ba8", "#8f9bf0", "#cba6f7"],
 	light: ["#40a02b", "#df8e1d", "#fe640b", "#d20f39", "#7287fd", "#8839ef"],
 } as const;
+const catppuccin = {
+	dark: CATPPUCCIN_HEX.dark.map((h) => parseColor(h)),
+	light: CATPPUCCIN_HEX.light.map((h) => parseColor(h)),
+};
 
+/**
+ * Colors are derived on each call (cheap): pi can update a theme's concrete colors in place,
+ * e.g. when the terminal reports its default colors.
+ */
 function colorsFor(theme: Theme, palette: Palette): Colors {
 	if (palette === "catppuccin") {
-		const c = CATPPUCCIN[theme.appearance === "light" ? "light" : "dark"].map((h) => parseColor(h));
+		const c = catppuccin[theme.appearance === "light" ? "light" : "dark"];
 		return { levels: [c[0], c[1], c[2], c[3]], context: c[4], model: c[5] };
 	}
 	const t = theme.colors;
@@ -28,15 +37,9 @@ function colorsFor(theme: Theme, palette: Palette): Colors {
 	};
 }
 
-const cache = new WeakMap<Theme, Map<Palette, Colors>>();
-
-/** Painter for the active theme. Concrete colors are computed once per theme and palette. */
+/** Painter for the active theme and palette. */
 export function painterFor(theme: Theme, palette: Palette): Painter {
-	let byPalette = cache.get(theme);
-	if (!byPalette) cache.set(theme, (byPalette = new Map()));
-	let c = byPalette.get(palette);
-	if (!c) byPalette.set(palette, (c = colorsFor(theme, palette)));
-	const colors = c;
+	const colors = colorsFor(theme, palette);
 	return {
 		usage: (lvl, s) => theme.style(s, { fg: colors.levels[lvl] }),
 		context: (lvl, s) => theme.style(s, { fg: lvl === 0 ? colors.context : colors.levels[lvl] }),

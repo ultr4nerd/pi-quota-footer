@@ -2,4 +2,10 @@
 
 ## [0.1.0] - 2026-12-12
 
-- Initial release: Claude and ChatGPT subscription quota bars with pace markers, context bar, responsive layout, shared cache with backoff, theme or Catppuccin palette, opt-in Codex login for ChatGPT usage, `/quota-footer` status command.
+- Claude and ChatGPT subscription quota bars with pace markers.
+- Context-window bar and a path / session / git line above the editor.
+- Responsive layout that never wraps.
+- Shared per-account cache with cross-process locking, polling limits, and backoff.
+- `theme` or Catppuccin-inspired palette.
+- Opt-in Codex CLI login for ChatGPT usage.
+- `/quota-footer` status command.

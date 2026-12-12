@@ -27,7 +27,7 @@ const ansiPainter: Painter = {
 	underline: (s) => `\x1b[4m${s}\x1b[24m`,
 };
 
-const lim = (o: Partial<Limit>): Limit => ({ label: "5h", short: "5h", scoped: false, left: 60, resetAt: NOW + 2 * H, windowMs: 5 * H, obsAt: NOW, ...o });
+const lim = (o: Partial<Limit>): Limit => ({ id: o.label ?? "session", label: "5h", short: "5h", scoped: false, left: 60, resetAt: NOW + 2 * H, windowMs: 5 * H, obsAt: NOW, ...o });
 const snap: Snapshot = {
 	brand: "claude",
 	limits: [
@@ -81,6 +81,11 @@ describe("renderFooter", () => {
 		const line = renderFooter(120, input({ snap: old }), plainPainter);
 		assert.match(line, / \?  │/);
 		assert.doesNotMatch(line, /_/);
+	});
+	it("staleAll dims everything", () => {
+		const line = renderFooter(200, input({ staleAll: true }), plainPainter);
+		assert.doesNotMatch(line, /_/);
+		assert.match(line, / \?  │/);
 	});
 	it("handles unknown context", () => {
 		assert.match(renderFooter(120, input({ contextPercent: null }), plainPainter), /Opus 5\.5 \?%$/);
