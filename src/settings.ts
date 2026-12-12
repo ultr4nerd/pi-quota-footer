@@ -1,7 +1,8 @@
-export type Palette = "theme" | "catppuccin";
+export type Palette = "theme" | "catppuccin" | "ultramarine";
+const PALETTES: readonly Palette[] = ["theme", "catppuccin", "ultramarine"];
 
 export interface FooterSettings {
-	/** "theme" follows the active pi theme; "catppuccin" uses Catppuccin Mocha/Latte. */
+	/** "theme" follows the active pi theme; "catppuccin" uses Catppuccin Mocha/Latte; "ultramarine" uses Hermes Agent hues. */
 	palette: Palette;
 	/** Cells per usage bar at full width (3–20). */
 	barCells: number;
@@ -39,7 +40,7 @@ export function resolveSettings(merged: unknown, global: unknown): FooterSetting
 	const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 	const cells = typeof m.barCells === "number" && Number.isInteger(m.barCells) ? Math.max(3, Math.min(20, m.barCells)) : DEFAULTS.barCells;
 	return {
-		palette: m.palette === "catppuccin" || m.palette === "theme" ? m.palette : DEFAULTS.palette,
+		palette: PALETTES.includes(m.palette as Palette) ? (m.palette as Palette) : DEFAULTS.palette,
 		barCells: cells,
 		showResets: bool(m.showResets, DEFAULTS.showResets),
 		showContextBar: bool(m.showContextBar, DEFAULTS.showContextBar),

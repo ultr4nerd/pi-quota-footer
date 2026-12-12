@@ -142,7 +142,7 @@ Add a `quotaFooter` object to `~/.pi/agent/settings.json` (or a project's `.pi/s
 
 | Setting | Description |
 |---|---|
-| `palette` | `"theme"` uses your pi theme's colors. `"catppuccin"` uses Catppuccin-inspired colors: Mocha on dark themes, Latte on light ones. |
+| `palette` | `"theme"` uses your pi theme's colors. `"catppuccin"` uses Catppuccin-inspired colors: Mocha on dark themes, Latte on light ones. `"ultramarine"` uses the Hermes Agent hues, lightened on dark themes and darkened on light ones. |
 | `barCells` | Cells per quota bar at full width, 3–20. |
 | `showResets` | Show time until each window resets. |
 | `showContextBar` | Show a bar next to the context percentage. |

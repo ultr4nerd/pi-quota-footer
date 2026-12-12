@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- `ultramarine` palette: Hermes Agent hues, lightened on dark themes and darkened on light ones.
+
 ## [0.1.0] - 2026-12-12
 
 - Claude and ChatGPT subscription quota bars with pace markers.

@@ -136,6 +136,7 @@ describe("resolveSettings", () => {
 		assert.equal(resolveSettings({}, { codexFallback: true }).codexFallback, true);
 	});
 	it("validates values", () => {
+		assert.equal(resolveSettings({ palette: "ultramarine" }, {}).palette, "ultramarine");
 		const s = resolveSettings({ palette: "neon", barCells: 99, showResets: "yes" }, {});
 		assert.equal(s.palette, "theme");
 		assert.equal(s.barCells, 20);

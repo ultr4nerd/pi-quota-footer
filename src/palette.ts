@@ -15,9 +15,21 @@ const CATPPUCCIN_HEX = {
 	dark: ["#a6e3a1", "#f9e2af", "#fab387", "#f38ba8", "#8f9bf0", "#cba6f7"],
 	light: ["#40a02b", "#df8e1d", "#fe640b", "#d20f39", "#7287fd", "#8839ef"],
 } as const;
-const catppuccin = {
-	dark: CATPPUCCIN_HEX.dark.map((h) => parseColor(h)),
-	light: CATPPUCCIN_HEX.light.map((h) => parseColor(h)),
+// Ultramarine: the Hermes Agent hues (#00f279, #f2f200, #f27900, #f20000, #0000f2, #7900f2),
+// mixed 40% with white on dark themes and darkened on light ones. Same roles as above.
+const ULTRAMARINE_HEX = {
+	dark: ["#66f7af", "#f7f766", "#f7af66", "#f76666", "#8585f9", "#af66f7"],
+	light: ["#009149", "#919100", "#c27900", "#c20000", "#0000f2", "#6100c2"],
+} as const;
+const fixed = {
+	catppuccin: {
+		dark: CATPPUCCIN_HEX.dark.map((h) => parseColor(h)),
+		light: CATPPUCCIN_HEX.light.map((h) => parseColor(h)),
+	},
+	ultramarine: {
+		dark: ULTRAMARINE_HEX.dark.map((h) => parseColor(h)),
+		light: ULTRAMARINE_HEX.light.map((h) => parseColor(h)),
+	},
 };
 
 /**
@@ -25,8 +37,8 @@ const catppuccin = {
  * e.g. when the terminal reports its default colors.
  */
 function colorsFor(theme: Theme, palette: Palette): Colors {
-	if (palette === "catppuccin") {
-		const c = catppuccin[theme.appearance === "light" ? "light" : "dark"];
+	if (palette !== "theme") {
+		const c = fixed[palette][theme.appearance === "light" ? "light" : "dark"];
 		return { levels: [c[0], c[1], c[2], c[3]], context: c[4], model: c[5] };
 	}
 	const t = theme.colors;
