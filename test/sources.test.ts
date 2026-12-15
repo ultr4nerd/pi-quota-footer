@@ -30,6 +30,31 @@ describe("parseClaudeUsage", () => {
 		assert.equal(snap.limits[0].windowMs, 5 * 3600_000);
 		assert.equal(snap.limits[0].resetAt, Date.parse("2026-01-01T15:00:00Z"));
 	});
+	it("shows no session window on plans without a 5-hour limit (e.g. verified Ultra)", () => {
+		// Shape returned for a verified Ultra account: five_hour is null and limits has no session entry.
+		const snap = parseClaudeUsage(
+			{
+				five_hour: null,
+				seven_day: { utilization: 3, resets_at: "2026-01-03T09:00:00Z" },
+				limits: [
+					{ kind: "weekly_all", group: "weekly", percent: 3, percent_precise: 2.4, resets_at: "2026-01-03T09:00:00Z", scope: null, is_active: true },
+					{ kind: "weekly_scoped", group: "weekly", percent: 1, percent_precise: 0.4, resets_at: "2026-01-03T09:00:00Z", scope: { model: { id: null, display_name: "Fable" }, surface: null }, is_active: false },
+				],
+			},
+			NOW,
+		);
+		assert.deepEqual(
+			snap.limits.map((l) => [l.label, l.scoped, Math.round(l.left * 10) / 10]),
+			[
+				["7d", false, 97.6],
+				["Fable", true, 99.6],
+			],
+		);
+		assert.ok(!snap.limits.some((l) => l.id === "session"));
+		// Legacy shape alone: five_hour null is not an error either.
+		const legacy = parseClaudeUsage({ five_hour: null, seven_day: { utilization: 3 } }, NOW);
+		assert.deepEqual(legacy.limits.map((l) => l.id), ["weekly"]);
+	});
 	it("falls back to five_hour/seven_day", () => {
 		const snap = parseClaudeUsage({ five_hour: { utilization: 20, resets_at: "2026-01-01T15:00:00Z" }, seven_day: null }, NOW);
 		assert.deepEqual(snap.limits.map((l) => [l.label, l.left]), [["5h", 80]]);
@@ -55,6 +80,10 @@ describe("parseClaudeUsage", () => {
 	it("gives distinct ids to distinct non-ASCII scopes", () => {
 		const snap = parseClaudeUsage({ limits: ["模型", "模型二"].map((n) => ({ kind: "s", group: "weekly", percent: 1, scope: { model: { display_name: n } } })) }, NOW);
 		assert.equal(new Set(snap.limits.map((l) => l.id)).size, 2);
+	});
+	it("reads only the weekly window when headers carry no 5h window", () => {
+		const out = claudeFromHeaders({ "anthropic-ratelimit-unified-7d-utilization": "0.02", "anthropic-ratelimit-unified-7d-reset": String(NOW / 1000 + 3600), "anthropic-ratelimit-unified-representative-claim": "seven_day" }, NOW);
+		assert.deepEqual(out.map((l) => [l.id, l.left]), [["weekly", 98]]);
 	});
 	it("avoids floating-point underflow in percentages", () => {
 		assert.equal(Math.floor(claudeFromHeaders({ "anthropic-ratelimit-unified-5h-utilization": "0.55" }, NOW)[0].left), 45);
