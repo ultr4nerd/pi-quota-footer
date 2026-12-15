@@ -4,7 +4,7 @@ A footer for [pi](https://pi.dev) that shows how much of your **Claude** or **Ch
 
 ![pi-quota-footer showing Claude and ChatGPT quota bars in every state](https://raw.githubusercontent.com/ultr4nerd/pi-quota-footer/main/docs/screenshot.png)
 
-- **Quota bars** for the 5-hour session, the weekly limit, and per-model weekly limits when your plan reports them.
+- **Quota bars** for the 5-hour session, the weekly limit, and per-model weekly limits when your plan reports them. Plans without a 5-hour limit (such as Claude Ultra on verified accounts) show only their weekly bars.
 - **Pace marker**: one underlined cell per bar shows where you would be if you spread the quota evenly over the window.
 - **Context bar** for the current model.
 - **Responsive**: drops detail as the terminal narrows, and never wraps.
